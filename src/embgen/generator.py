@@ -1,5 +1,5 @@
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 from .load import Loader
 from .plugin import GeneratedFile
@@ -82,8 +82,21 @@ class Generator:
         return files
 
     def write(self, files: list[GeneratedFile]) -> None:
-        for file in files:
-            output_path = self.output_dir / file.path
+        output_dir = self.output_dir.resolve()
+        destinations = [(output_dir / file.path).resolve() for file in files]
+        seen: set[Path] = set()
+        for file, destination in zip(files, destinations, strict=True):
+            if file.path.is_absolute():
+                raise ValueError(f"File path must be relative: {file.path}")
+            if destination == output_dir or not destination.is_relative_to(output_dir):
+                raise ValueError(
+                    f"File path must resolve to a file inside the output directory: {file.path}"
+                )
+            if destination in seen:
+                raise ValueError(f"Duplicate file path detected: {destination}")
+            seen.add(destination)
+
+        for file, output_path in zip(files, destinations, strict=True):
             output_path.parent.mkdir(parents=True, exist_ok=True)
 
             if isinstance(file.content, bytes):

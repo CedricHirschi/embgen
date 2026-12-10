@@ -352,3 +352,40 @@ def test_write_text_and_binary_files(generator: Generator, tmp_path: Path):
 
     assert written_bin.exists()
     assert written_bin.read_bytes() == b"\xde\xad\xbe\xef"
+
+
+def test_run_rejects_duplicate_document_outputs(generator: Generator, tmp_path: Path):
+    config = "name: First\ngreetings: [hello]\n---\nname: Second\ngreetings: [hi]\n"
+
+    with pytest.raises(ValueError, match=r"Duplicate file path.*output\.txt"):
+        generator.run("demo", config, format="yaml", all=True)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+class TestOutputPaths:
+    @pytest.mark.parametrize("invalid_path", ["absolute", "parent", "symlink", "alias"])
+    def test_rejects_invalid_batch_before_writing(
+        self, tmp_path: Path, invalid_path: str
+    ):
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+        paths = {
+            "absolute": (output_dir / "absolute.txt", "must be relative"),
+            "parent": (Path("../outside.txt"), "inside the output directory"),
+            "symlink": (Path("link/outside.txt"), "inside the output directory"),
+            "alias": (Path("nested/../result.txt"), "Duplicate file path"),
+        }
+        if invalid_path == "symlink":
+            (output_dir / "link").symlink_to(tmp_path, target_is_directory=True)
+        path, error = paths[invalid_path]
+        files = [
+            GeneratedFile(path=Path("result.txt"), content="first"),
+            GeneratedFile(path=path, content="second"),
+        ]
+
+        with pytest.raises(ValueError, match=error):
+            Generator(output_dir).write(files)
+
+        assert not (output_dir / "result.txt").exists()
+        assert not (tmp_path / "outside.txt").exists()
