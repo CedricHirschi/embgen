@@ -53,38 +53,30 @@ You can think of a Domain as a plugin that knows how to interpret a specific typ
 
 ### Installation
 
-```bash
-# Using uv (recommended)
-uv sync
+Run these commands from the repository root. uv installs embgen and its workspace plugins.
 
-# Or with pip
-pip install -e .
+```bash
+uv sync
+uv run embgen list
 ```
 
 ### Generate Code
 
 ```bash
-# Generate C header from a commands definition
-embgen commands config.yml -o output/ --h
+# Generate the demo's greeting file
+uv run embgen generate demo plugins/embgen-demo/example/example.yml -o generated/
 
-# Generate multiple formats at once
-embgen commands config.yml -o output/ --h --py --md
-
-# Auto-detect the domain type
-embgen auto config.yml -o output/ --h
+# Generate a register map with the example's output settings
+uv run embgen generate registers plugins/embgen-registers/example/example.yml \
+    plugins/embgen-registers/example/extensions.yml -o generated/
 ```
 
-### Built-in Domains
+### Workspace Plugins
 
-embgen ships with these built-in domains:
-
-| Domain | Description | Output formats |
+| Plugin | Description | Output formats |
 | --- | --- | --- |
-| [Commands](docs/domains/commands.md) | Command protocol definitions | C header, Python, Markdown |
-| [Registers](docs/domains/registers.md) | Hardware register maps (`regmap`) | C, Python, Markdown, Hjson, C multifile |
-| [Registers (shallow)](docs/domains/registers_shallow.md) | Register maps with OpenTitan `count` / packing | C, Python, Markdown, Hjson |
-| [JSON-RPC](docs/domains/jsonrpc.md) | JSON-RPC method definitions | Python, Markdown |
-| [NanoPB](docs/domains/nanopb.md) | Method lists for nanopb | Protobuf, options, Python, Markdown |
+| `demo` | Greeting generator | Plain text |
+| `registers` | Hardware register maps | Markdown, SystemRDL, Python |
 
 ## Documentation
 

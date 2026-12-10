@@ -26,21 +26,44 @@ class MultiDocGenerator(BaseGenerator[MultiDocSchema]):
 
 @pytest.fixture
 def generator(tmp_path: Path) -> Generator:
-    return Generator(output_dir=tmp_path, plugin_dirs=[PLUGINS_DIR])
+    return Generator(output_dir=tmp_path)
 
 
 def test_generator_init_discovers_plugins(tmp_path: Path):
-    gen = Generator(output_dir=tmp_path, plugin_dirs=[PLUGINS_DIR])
+    gen = Generator(output_dir=tmp_path)
     assert gen.output_dir == tmp_path
-    assert "plugin_ok" in gen.plugins
-    assert gen.plugins["plugin_ok"].id == "plugin_ok"
+    assert "demo" in gen.plugins
+    assert gen.plugins["demo"].id == "demo"
 
 
-def test_generator_init_duplicate_plugin_id(tmp_path: Path):
+def test_generator_init_duplicate_plugin_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    class _DupSchema(Schema):
+        name: str
+
+    class _DupGen(BaseGenerator[_DupSchema]):
+        def generate(self, input: _DupSchema) -> list[GeneratedFile]:
+            return []
+
+    class _StubEp:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.value = "stub:Gen"
+            self.dist = None
+
+        def load(self) -> type[BaseGenerator]:
+            return _DupGen
+
+    monkeypatch.setattr(
+        "embgen.plugins.discover.entry_points",
+        lambda group: [_StubEp("demo"), _StubEp("demo")],
+    )
+
     with pytest.raises(ValueError) as exc_info:
-        Generator(output_dir=tmp_path, plugin_dirs=[PLUGINS_DIR, PLUGINS_DIR])
+        Generator(output_dir=tmp_path)
 
-    assert "Duplicate plugin ID: 'plugin_ok'" in str(exc_info.value)
+    assert "Duplicate plugin ID: 'demo'" in str(exc_info.value)
 
 
 def test_generate_unknown_plugin_id(generator: Generator):
@@ -52,7 +75,7 @@ def test_generate_unknown_plugin_id(generator: Generator):
 
 def test_generate_from_path(generator: Generator):
     config_path = PLUGINS_DIR / "plugin_ok" / "schema.yml"
-    files = generator.generate("plugin_ok", config_path)
+    files = generator.generate("demo", config_path)
 
     assert len(files) == 1
     assert files[0].path == Path("output.txt")
@@ -63,7 +86,7 @@ def test_generate_from_path(generator: Generator):
 
 def test_generate_from_existing_path_string(generator: Generator):
     config_path_str = str(PLUGINS_DIR / "plugin_ok" / "schema.yml")
-    files = generator.generate("plugin_ok", config_path_str)
+    files = generator.generate("demo", config_path_str)
 
     assert len(files) == 1
     assert isinstance(files[0].content, str)
@@ -72,7 +95,7 @@ def test_generate_from_existing_path_string(generator: Generator):
 
 def test_generate_from_dict(generator: Generator):
     config_dict = {"name": "alice", "greetings": ["welcome", "howdy"]}
-    files = generator.generate("plugin_ok", config_dict)
+    files = generator.generate("demo", config_dict)
 
     assert len(files) == 1
     assert isinstance(files[0].content, str)
@@ -82,7 +105,7 @@ def test_generate_from_dict(generator: Generator):
 
 def test_generate_from_raw_string_with_format(generator: Generator):
     raw_yaml = "name: bob\ngreetings:\n  - hey\n"
-    files = generator.generate("plugin_ok", raw_yaml, format="yaml")
+    files = generator.generate("demo", raw_yaml, format="yaml")
 
     assert len(files) == 1
     assert isinstance(files[0].content, str)
@@ -92,7 +115,7 @@ def test_generate_from_raw_string_with_format(generator: Generator):
 def test_generate_from_raw_string_missing_format(generator: Generator):
     raw_yaml = "name: bob\ngreetings:\n  - hey\n"
     with pytest.raises(ValueError) as exc_info:
-        generator.generate("plugin_ok", raw_yaml, format=None)
+        generator.generate("demo", raw_yaml, format=None)
 
     assert "Format must be specified when loading from a string" in str(exc_info.value)
 
@@ -104,7 +127,7 @@ def test_generate_from_sequence_of_paths(generator: Generator, tmp_path: Path):
     overlay_file = tmp_path / "overlay.json"
     overlay_file.write_text(json.dumps({"greetings": ["overridden"]}), encoding="utf-8")
 
-    files = generator.generate("plugin_ok", [base_file, overlay_file])
+    files = generator.generate("demo", [base_file, overlay_file])
 
     assert len(files) == 1
     assert isinstance(files[0].content, str)
@@ -118,14 +141,14 @@ def test_generate_from_sequence_with_all_flag_raises(
     base_file.write_text("name: charlie\ngreetings: [hi]\n", encoding="utf-8")
 
     with pytest.raises(ValueError) as exc_info:
-        generator.generate("plugin_ok", [base_file], all=True)
+        generator.generate("demo", [base_file], all=True)
 
     assert "Cannot use 'all' with a multi-file config" in str(exc_info.value)
 
 
 def test_generate_invalid_config_type(generator: Generator):
     with pytest.raises(ValueError) as exc_info:
-        generator.generate("plugin_ok", 12345)  # type: ignore[arg-type]
+        generator.generate("demo", 12345)  # type: ignore[arg-type]
 
     assert "Invalid config type: int. Must be Path, str, dict, or Sequence." in str(
         exc_info.value
@@ -141,7 +164,7 @@ def test_generate_with_template_and_context(generator: Generator, tmp_path: Path
     )
 
     files = generator.generate(
-        "plugin_ok",
+        "demo",
         file_path,
         template=True,
         context={"user_name": "templated_user", "custom_greeting": "hola"},
@@ -163,7 +186,7 @@ def test_generate_with_env_injection(
     )
 
     files = generator.generate(
-        "plugin_ok",
+        "demo",
         file_path,
         template=True,
         env=True,
@@ -177,7 +200,7 @@ def test_generate_with_env_injection(
 def test_generate_raw_string_with_template(generator: Generator):
     raw_template = "name: {{ name }}\ngreetings:\n  - {{ greet }}\n"
     files = generator.generate(
-        "plugin_ok",
+        "demo",
         raw_template,
         format="yaml",
         template=True,
@@ -199,7 +222,7 @@ def test_generate_multi_file_with_template(generator: Generator, tmp_path: Path)
     )
 
     files = generator.generate(
-        "plugin_ok",
+        "demo",
         [base_file, overlay_file],
         template=True,
         context={"base_name": "multi_user", "overlay_greet": "bonjour"},
@@ -226,8 +249,8 @@ greetings:
         encoding="utf-8",
     )
 
-    # plugin_ok's generator is designed for a single PluginOkSchema
-    files = generator.generate("plugin_ok", multi_file, all=True)
+    # demo's generator is designed for a single PluginOkSchema
+    files = generator.generate("demo", multi_file, all=True)
 
     assert len(files) == 2
     assert isinstance(files[0].content, str)
@@ -246,7 +269,7 @@ name: str_doc_two
 greetings:
   - howdy
 """
-    files = generator.generate("plugin_ok", raw_multi, format="yaml", all=True)
+    files = generator.generate("demo", raw_multi, format="yaml", all=True)
 
     assert len(files) == 2
     assert isinstance(files[0].content, str)
@@ -262,11 +285,9 @@ def test_generate_all_flag_with_batch_generator(generator: Generator, tmp_path: 
             "version": "1.0.0",
             "description": "Multi-doc test plugin",
             "contact": {"author": "Tester", "email": "test@example.com"},
-        },
-        context={
             "generator_class": MultiDocGenerator,
             "schema_class": MultiDocSchema,
-        },
+        }
     )
 
     multi_file = tmp_path / "multi.yml"
@@ -284,7 +305,7 @@ def test_generate_all_flag_with_batch_generator(generator: Generator, tmp_path: 
 # Addition 3: Convenience method run()
 def test_run_generates_and_writes_files(generator: Generator, tmp_path: Path):
     config_path = PLUGINS_DIR / "plugin_ok" / "schema.yml"
-    files = generator.run("plugin_ok", config_path)
+    files = generator.run("demo", config_path)
 
     assert len(files) == 1
     output_file = tmp_path / "output.txt"
@@ -301,7 +322,7 @@ def test_run_with_template_and_context(generator: Generator, tmp_path: Path):
     )
 
     files = generator.run(
-        "plugin_ok",
+        "demo",
         file_path,
         template=True,
         context={"run_user": "runner", "run_greeting": "ciao"},

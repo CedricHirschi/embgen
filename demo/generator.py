@@ -2,15 +2,16 @@ from pathlib import Path
 
 from embgen.common import setup_logging
 from embgen.generator import Generator
-from embgen.plugins.discover import BUILTIN_PLUGINS_DIR
 
 OUTPUT_DIR = Path(__file__).parent / "output"
-PLUGINS_DIR = BUILTIN_PLUGINS_DIR
+CONFIG_FILE = (
+    Path(__file__).resolve().parents[1] / "plugins/embgen-demo/example/example.yml"
+)
 
 log = setup_logging("DEBUG")
 
-gen = Generator(OUTPUT_DIR, [PLUGINS_DIR])
-files = gen.generate("plugin_ok", PLUGINS_DIR / "plugin_ok" / "schema.yml")
+gen = Generator(OUTPUT_DIR)
+files = gen.generate("demo", CONFIG_FILE)
 
 log.info(f"Generated {len(files)} files")
 for file in files:

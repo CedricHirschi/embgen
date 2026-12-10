@@ -1,66 +1,163 @@
-from pytest import fixture
+from email.message import Message
+from pathlib import Path
+from typing import Generic, TypeVar
 
-from embgen.plugins.discover import BUILTIN_PLUGINS_DIR, PluginDiscovery
+import pytest
 
-from .common import PLUGINS_DIR
-
-
-def test_builtin_plugins_dir_exists():
-    assert BUILTIN_PLUGINS_DIR.exists()
-    assert BUILTIN_PLUGINS_DIR.is_dir()
-    assert (BUILTIN_PLUGINS_DIR / "registers").exists()
-    assert (BUILTIN_PLUGINS_DIR / "plugin_ok").exists()
+from embgen.plugin import GeneratedFile, Generator, Schema
+from embgen.plugins.discover import discover_plugins
 
 
-def test_discover_builtin_plugins_default():
-    discovery = PluginDiscovery()
-    plugins = discovery.discover_plugins()
-    plugin_ids = [p.id for p in plugins.values()]
-    assert "registers" in plugin_ids
-    assert "plugin_ok" in plugin_ids
+class _SampleSchema(Schema):
+    name: str
 
 
-@fixture
-def plugin_discovery():
-    return PluginDiscovery([PLUGINS_DIR])
+class _SampleGenerator(Generator[_SampleSchema]):
+    def generate(self, input: _SampleSchema) -> list[GeneratedFile]:
+        return [GeneratedFile(path=Path("out.txt"), content=input.name)]
 
 
-def test_discover_ok_plugin(plugin_discovery: PluginDiscovery):
-    plugins = plugin_discovery.discover_plugins()
-    assert len(plugins) >= 1
+class _UnparameterizedGenerator(Generator):
+    def generate(self, input: Schema) -> list[GeneratedFile]:
+        return []
 
-    assert PLUGINS_DIR / "plugin_ok" in plugins
 
-    plugin = plugins[PLUGINS_DIR / "plugin_ok"]
-    assert plugin.id == "plugin_ok"
-    assert plugin.version == "1.0.0"
-    assert plugin.description == "A demo plugin that is correctly configured"
+class _StubDist:
+    def __init__(self, metadata: Message) -> None:
+        self.metadata = metadata
+
+
+class _StubEntryPoint:
+    def __init__(
+        self,
+        name: str,
+        value: str,
+        target: object,
+        metadata: Message | None = None,
+    ) -> None:
+        self.name = name
+        self.value = value
+        self._target = target
+        self.dist = _StubDist(metadata) if metadata is not None else None
+
+    def load(self) -> object:
+        if isinstance(self._target, Exception):
+            raise self._target
+        return self._target
+
+
+def _make_metadata(**headers: str | list[str]) -> Message:
+    msg = Message()
+    for key, val in headers.items():
+        if isinstance(val, list):
+            for item in val:
+                msg[key] = item
+        else:
+            msg[key] = val
+    return msg
+
+
+def test_discover_installed_workspace_plugins():
+    plugins = discover_plugins()
+
+    assert "demo" in plugins
+    assert "registers" in plugins
+
+    demo = plugins["demo"]
+    assert demo.id == "demo"
+    assert demo.version == "0.1.0"
+    assert demo.description == "Demo plugin for embgen"
+    assert demo.generator_class.__name__ == "PluginOkGenerator"
+    assert demo.schema_class.__name__ == "PluginOkSchema"
+
+    registers = plugins["registers"]
+    assert registers.id == "registers"
+    assert registers.version == "0.1.0"
+    assert registers.description == "Registers plugin for embgen"
+    assert registers.generator_class.__name__ == "RegmapGenerator"
+    assert registers.schema_class.__name__ == "RegmapSchema"
+
+
+def test_discover_extracts_full_metadata(monkeypatch: pytest.MonkeyPatch):
+    meta = _make_metadata(
+        **{
+            "Version": "1.2.3rc1",
+            "Summary": "A sample plugin",
+            "Author-email": "Cedric Hirschi <cedr02@live.com>",
+            "Project-URL": [
+                "Documentation, https://example.com/docs",
+                "Repository, https://github.com/CedricHirschi/embgen",
+            ],
+        }
+    )
+    ep = _StubEntryPoint("sample", "sample:Generator", _SampleGenerator, meta)
+    monkeypatch.setattr("embgen.plugins.discover.entry_points", lambda group: [ep])
+
+    plugins = discover_plugins()
+    assert list(plugins) == ["sample"]
+
+    plugin = plugins["sample"]
+    assert plugin.version == "1.2.3rc1"
+    assert plugin.description == "A sample plugin"
     assert plugin.contact.author == "Cedric Hirschi"
     assert plugin.contact.email == "cedr02@live.com"
     assert plugin.contact.repository == "https://github.com/CedricHirschi/embgen"
-    assert plugin.generator_class is not None
-    assert plugin.schema_class is not None
+    assert plugin.generator_class is _SampleGenerator
+    assert plugin.schema_class is _SampleSchema
 
 
-def test_discover_no_manifest_plugin(plugin_discovery: PluginDiscovery):
-    plugins = plugin_discovery.discover_plugins()
+def test_discover_resolves_schema_through_generic_bases(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    OptionsT = TypeVar("OptionsT", bound=Schema)
+    InputT = TypeVar("InputT", bound=Schema)
 
-    assert PLUGINS_DIR / "plugin_no_manifest" not in plugins
+    class OptionsSchema(Schema):
+        verbose: bool
+
+    class GenericGenerator(Generator[InputT], Generic[OptionsT, InputT]):
+        def generate(self, input: InputT) -> list[GeneratedFile]:
+            return []
+
+    class ForwardingGenerator(GenericGenerator[OptionsT, InputT]):
+        pass
+
+    class ConcreteGenerator(ForwardingGenerator[OptionsSchema, _SampleSchema]):
+        pass
+
+    ep = _StubEntryPoint("sample", "sample:Generator", ConcreteGenerator)
+    monkeypatch.setattr("embgen.plugins.discover.entry_points", lambda group: [ep])
+
+    assert discover_plugins()["sample"].schema_class is _SampleSchema
 
 
-def test_discover_no_generator_plugin(plugin_discovery: PluginDiscovery):
-    plugins = plugin_discovery.discover_plugins()
+def test_discover_skips_non_generator(monkeypatch: pytest.MonkeyPatch):
+    ep = _StubEntryPoint("bad", "bad:obj", object())
+    monkeypatch.setattr("embgen.plugins.discover.entry_points", lambda group: [ep])
 
-    assert PLUGINS_DIR / "plugin_no_generator" not in plugins
-
-
-def test_discover_no_schema_plugin(plugin_discovery: PluginDiscovery):
-    plugins = plugin_discovery.discover_plugins()
-
-    assert PLUGINS_DIR / "plugin_no_schema" not in plugins
+    assert discover_plugins() == {}
 
 
-def test_discover_invalid_manifest_plugin(plugin_discovery: PluginDiscovery):
-    plugins = plugin_discovery.discover_plugins()
+def test_discover_skips_unparameterized_generator(monkeypatch: pytest.MonkeyPatch):
+    ep = _StubEntryPoint("bad", "bad:Gen", _UnparameterizedGenerator)
+    monkeypatch.setattr("embgen.plugins.discover.entry_points", lambda group: [ep])
 
-    assert PLUGINS_DIR / "plugin_invalid_manifest" not in plugins
+    assert discover_plugins() == {}
+
+
+def test_discover_skips_failing_entry_point(monkeypatch: pytest.MonkeyPatch):
+    ep = _StubEntryPoint("broken", "broken:Gen", ImportError("missing dep"))
+    monkeypatch.setattr("embgen.plugins.discover.entry_points", lambda group: [ep])
+
+    assert discover_plugins() == {}
+
+
+def test_discover_duplicate_plugin_id_raises(monkeypatch: pytest.MonkeyPatch):
+    ep1 = _StubEntryPoint("dup", "a:Gen", _SampleGenerator)
+    ep2 = _StubEntryPoint("dup", "b:Gen", _SampleGenerator)
+    monkeypatch.setattr(
+        "embgen.plugins.discover.entry_points", lambda group: [ep1, ep2]
+    )
+
+    with pytest.raises(ValueError, match="Duplicate plugin ID: 'dup'"):
+        discover_plugins()

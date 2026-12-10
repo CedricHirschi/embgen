@@ -3,21 +3,22 @@ from typing import Sequence
 
 from .load import Loader
 from .plugin import GeneratedFile
-from .plugins.discover import PluginDiscovery
+from .plugins.discover import discover_plugins
 from .plugins.models import Plugin
 
 
 class Generator:
     def __init__(
-        self, output_dir: Path, plugin_dirs: list[Path], log_fail: bool = True
+        self,
+        output_dir: Path,
+        plugins: dict[str, Plugin] | None = None,
+        log_fail: bool = True,
     ) -> None:
         self.output_dir = output_dir
-        self.plugin_dirs = plugin_dirs
         self.log_fail = log_fail
-
-        self.plugins: dict[str, Plugin] = {}
-        for plugin in PluginDiscovery(self.plugin_dirs).discover_plugins().values():
-            self.plugins[plugin.id] = plugin
+        self.plugins: dict[str, Plugin] = (
+            dict(plugins) if plugins is not None else discover_plugins()
+        )
 
     def generate(
         self,

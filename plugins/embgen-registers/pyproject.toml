@@ -1,0 +1,16 @@
+[project]
+name = "embgen-registers"
+version = "0.1.0"
+description = "Registers plugin for embgen"
+requires-python = ">=3.11"
+dependencies = ["embgen"]
+
+[tool.uv.sources]
+embgen = { workspace = true }
+
+[project.entry-points."embgen.plugins"]
+registers = "embgen_registers.generator:RegmapGenerator"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

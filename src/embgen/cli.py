@@ -10,11 +10,9 @@ from rich_argparse import RichHelpFormatter
 
 from .common import console, print_validation_error, setup_logging
 from .generator import Generator
-from .plugins.discover import BUILTIN_PLUGINS_DIR, PluginDiscovery
+from .plugins.discover import discover_plugins
 
 log = logging.getLogger(__name__)
-
-INTERNAL_PLUGINS_DIR = BUILTIN_PLUGINS_DIR
 
 
 def parse_context(context_args: list[str] | None) -> dict[str, Any] | None:
@@ -36,7 +34,7 @@ def get_config_arg(configs: list[Path]) -> Path | list[Path]:
 
 
 def do_list(args: argparse.Namespace) -> None:
-    plugins = PluginDiscovery(args.plugins_dir).discover_plugins()
+    plugins = discover_plugins()
     if len(plugins) == 0:
         console.print("[yellow]No plugins found[/]")
         return
@@ -47,18 +45,22 @@ def do_list(args: argparse.Namespace) -> None:
     table.add_column("Description")
     table.add_column("Author", style="dim magenta")
 
-    for plugin_path, plugin in plugins.items():
+    for plugin in plugins.values():
+        if plugin.contact.author and plugin.contact.email:
+            author_str = f"{plugin.contact.author} <{plugin.contact.email}>"
+        else:
+            author_str = plugin.contact.author or plugin.contact.email or "N/A"
         table.add_row(
             plugin.id,
-            str(plugin.version),
+            plugin.version,
             plugin.description,
-            plugin.contact.author + " <" + plugin.contact.email + ">",
+            author_str,
         )
     console.print(table)
 
 
 def do_generate(args: argparse.Namespace) -> None:
-    gen = Generator(args.output_dir, args.plugins_dir, log_fail=False)
+    gen = Generator(args.output_dir, log_fail=False)
 
     context = parse_context(args.context)
     config = get_config_arg(args.configs)
@@ -97,7 +99,7 @@ def do_generate(args: argparse.Namespace) -> None:
 
 
 def do_validate(args: argparse.Namespace) -> None:
-    gen = Generator(args.output_dir, args.plugins_dir, log_fail=False)
+    gen = Generator(args.output_dir, log_fail=False)
 
     context = parse_context(args.context)
     config = get_config_arg(args.configs)
@@ -121,22 +123,32 @@ def do_validate(args: argparse.Namespace) -> None:
 
 
 def do_info(args: argparse.Namespace) -> None:
-    plugins = PluginDiscovery(args.plugins_dir).discover_plugins()
-    for plugin in plugins.values():
-        if plugin.id == args.plugin:
-            break
-    else:
+    plugins = discover_plugins()
+    plugin = plugins.get(args.plugin)
+    if plugin is None:
         console.print(f"[bold red]Plugin '{args.plugin}' not found[/]")
         return
+
+    author = plugin.contact.author or "N/A"
+    email_text = (
+        f"[link=mailto:{plugin.contact.email}]{plugin.contact.email}[/]"
+        if plugin.contact.email
+        else "N/A"
+    )
+    repo_text = (
+        f"[link={plugin.contact.repository}]{plugin.contact.repository}[/]"
+        if plugin.contact.repository
+        else "N/A"
+    )
 
     info_text = (
         f"[bold cyan]ID:[/] {plugin.id}\n"
         f"[bold cyan]Version:[/] {plugin.version}\n"
         f"[bold cyan]Description:[/] {plugin.description}\n\n"
         f"[bold magenta]Contact Information:[/]\n"
-        f"  - Author:     {plugin.contact.author}\n"
-        f"  - Email:      [link=mailto:{plugin.contact.email}]{plugin.contact.email}[/]\n"
-        f"  - Repository: {f'[link={plugin.contact.repository}]{plugin.contact.repository}[/]' if plugin.contact.repository else 'N/A'}"
+        f"  - Author:     {author}\n"
+        f"  - Email:      {email_text}\n"
+        f"  - Repository: {repo_text}"
     )
     console.print(Panel(info_text, title=f"Plugin: {plugin.id}", border_style="dim"))
 
@@ -146,20 +158,6 @@ def build_parser() -> argparse.ArgumentParser:
         prog="embgen",
         description="Embedded code generator from YAML/JSON/TOML/HJSON definitions",
         formatter_class=RichHelpFormatter,
-    )
-    parser.add_argument(
-        "--plugins-dir",
-        type=Path,
-        action="append",
-        default=None,
-        help="Directory to search for plugins (can be specified multiple times)",
-    )
-    parser.add_argument(
-        "--no-internal-plugins",
-        "--no-builtin-plugins",
-        dest="no_internal_plugins",
-        action="store_true",
-        help="Disable loading of internal plugins",
     )
     parser.add_argument(
         "-v", "--verbose", action="store_true", help="Enable verbose debug logging"
@@ -266,12 +264,6 @@ def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.plugins_dir is None:
-        args.plugins_dir = []
-    if not args.no_internal_plugins:
-        args.plugins_dir.append(BUILTIN_PLUGINS_DIR)
-    args.plugins_dir = list(dict.fromkeys(p.resolve() for p in args.plugins_dir))
-
     if args.quiet and args.verbose:
         parser.error("Cannot use both quiet and verbose options together.")
     elif args.verbose:
@@ -279,9 +271,6 @@ def main(argv: list[str] | None = None) -> None:
     elif args.quiet:
         logging.getLogger().setLevel(logging.ERROR)
         console.quiet = True
-
-    if not args.plugins_dir:
-        parser.error("No plugin directories specified.")
 
     try:
         if args.subcommand == "list":

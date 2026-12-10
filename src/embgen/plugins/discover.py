@@ -1,207 +1,144 @@
-import hashlib
 import logging
-import sys
-import types
-from importlib.util import module_from_spec, spec_from_file_location
-from pathlib import Path
+from email.utils import parseaddr
+from importlib.metadata import EntryPoint, PackageMetadata, entry_points
+from typing import TypeVar, get_args, get_origin
 
-import yaml
 from pydantic import ValidationError
 
 from ..common import log_validation_error
 from ..plugin import Generator, Schema
-from .models import Plugin
+from .models import Plugin, PluginContact
 
 log = logging.getLogger(__name__)
 
-BUILTIN_PLUGINS_DIR = Path(__file__).parent
+ENTRY_POINT_GROUP = "embgen.plugins"
 
 
-class PluginDiscovery:
-    def __init__(self, plugin_dirs: list[Path] | None = None):
-        if plugin_dirs is None:
-            plugin_dirs = [BUILTIN_PLUGINS_DIR]
-        self.plugin_dirs = [
-            plugin_dir.resolve().absolute() for plugin_dir in plugin_dirs
-        ]
+def _extract_schema_class(generator_class: type[Generator]) -> type[Schema]:
+    """Extract the Schema subclass from a Generator[SchemaT] specialization."""
 
-    @staticmethod
-    def load_manifest(
-        manifest_file: Path,
-        generator_class: type[Generator],
-        schema_class: type[Schema],
-    ) -> Plugin:
-        data = yaml.safe_load(manifest_file.read_text())
+    def resolve(cls: type[Generator], args: tuple[object, ...]) -> type[Schema] | None:
+        if cls is Generator:
+            schema = args[0] if args else None
+            if (
+                isinstance(schema, type)
+                and issubclass(schema, Schema)
+                and schema is not Schema
+            ):
+                return schema
+            return None
 
-        return Plugin.model_validate(
-            data,
-            context={"generator_class": generator_class, "schema_class": schema_class},
-        )
+        bindings = dict(zip(cls.__dict__.get("__parameters__", ()), args))
+        for base in cls.__dict__.get("__orig_bases__", cls.__bases__):
+            origin = get_origin(base) or base
+            if not isinstance(origin, type) or not issubclass(origin, Generator):
+                continue
 
-    @staticmethod
-    def load_class_file(file: Path, base_class: type) -> type:
-        dir_path = file.parent.resolve().absolute()
-        dir_hash = hashlib.sha256(dir_path.as_posix().encode()).hexdigest()[:12]
-        package_name = f"embgen._plugins.{file.parent.name}_{dir_hash}"
-        module_name = f"{package_name}.{file.stem}"
-
-        if package_name not in sys.modules:
-            package_module = types.ModuleType(package_name)
-            package_module.__path__ = [str(file.parent)]
-            sys.modules[package_name] = package_module
-
-        module = sys.modules.get(module_name)
-        if module is None:
-            spec = spec_from_file_location(module_name, file)
-            if spec is None or spec.loader is None:
-                raise ImportError(f"Could not load {file.as_posix()}")
-            module = module_from_spec(spec)
-            sys.modules[module_name] = module
-            spec.loader.exec_module(module)
-
-        classes = [
-            cls
-            for cls in module.__dict__.values()
-            if isinstance(cls, type)
-            and issubclass(cls, base_class)
-            and cls is not base_class
-        ]
-        if len(classes) != 1:
-            raise ValueError(
-                f"Expected exactly one {base_class.__name__} subclass in {file.as_posix()}, found {len(classes)}"
+            base_args = tuple(
+                bindings.get(arg, arg) if isinstance(arg, TypeVar) else arg
+                for arg in get_args(base)
             )
+            schema = resolve(origin, base_args)
+            if schema is not None:
+                return schema
 
-        return classes[0]
+        return None
 
-    @staticmethod
-    def load_plugin(dir: Path) -> Plugin:
-        manifest_file = dir / "embgen.yml"
+    schema = resolve(generator_class, ())
+    if schema is not None:
+        return schema
 
-        generator_class = PluginDiscovery.load_class_file(
-            dir / "generator.py", Generator
+    raise ValueError(
+        f"Generator '{generator_class.__name__}' must parameterize Generator[SchemaT] with a Schema subclass"
+    )
+
+
+def _meta_get(metadata: PackageMetadata | None, key: str) -> str | None:
+    """Safely read a single header value from package metadata."""
+    if metadata is None or key not in metadata:
+        return None
+    return metadata[key] or None
+
+
+def _extract_contact(metadata: PackageMetadata | None) -> PluginContact:
+    """Extract author, email, and repository URL from package metadata."""
+    if metadata is None:
+        return PluginContact()
+
+    author = _meta_get(metadata, "Author")
+    email: str | None = None
+
+    author_email = _meta_get(metadata, "Author-email")
+    if author_email:
+        parsed_name, parsed_addr = parseaddr(author_email)
+        if parsed_name and not author:
+            author = parsed_name
+        if parsed_addr:
+            email = parsed_addr
+
+    repository: str | None = None
+    for project_url in metadata.get_all("Project-URL") or []:
+        if "," not in project_url:
+            continue
+        label, url = project_url.split(",", 1)
+        if label.strip().lower() in {"repository", "source", "homepage"}:
+            repository = url.strip() or None
+            break
+
+    return PluginContact(author=author, email=email, repository=repository)
+
+
+def load_plugin(ep: EntryPoint) -> Plugin:
+    """Load and validate a single plugin from an entry point."""
+    obj = ep.load()
+    if not (
+        isinstance(obj, type) and issubclass(obj, Generator) and obj is not Generator
+    ):
+        raise TypeError(
+            f"Entry point '{ep.name}' must reference a Generator subclass, got {obj!r}"
         )
-        schema_class = PluginDiscovery.load_class_file(dir / "schema.py", Schema)
 
-        return PluginDiscovery.load_manifest(
-            manifest_file,
-            generator_class,  # type: ignore
-            schema_class,  # type: ignore
-        )
+    schema_class = _extract_schema_class(obj)
+    metadata = ep.dist.metadata if ep.dist is not None else None
+    version = _meta_get(metadata, "Version") or "0.0.0"
+    description = _meta_get(metadata, "Summary") or ""
 
-    @staticmethod
-    def is_valid_plugin_manifest(
-        manifest_file: Path,
-        generator_class: type[Generator],
-        schema_class: type[Schema],
-    ) -> bool:
+    return Plugin.model_validate(
+        {
+            "id": ep.name,
+            "version": version,
+            "description": description,
+            "contact": _extract_contact(metadata),
+            "generator_class": obj,
+            "schema_class": schema_class,
+        }
+    )
+
+
+def discover_plugins(group: str = ENTRY_POINT_GROUP) -> dict[str, Plugin]:
+    """Discover and load all installed plugins registered under `group`."""
+    result: dict[str, Plugin] = {}
+
+    for ep in entry_points(group=group):
         try:
-            data = yaml.safe_load(manifest_file.read_text())
-            Plugin.model_validate(
-                data,
-                context={
-                    "generator_class": generator_class,
-                    "schema_class": schema_class,
-                },
-            )
+            plugin = load_plugin(ep)
         except ValidationError as e:
-            log.debug(f"Invalid manifest in {manifest_file.as_posix()}:")
-            log_validation_error(log, e, logging.DEBUG)
-            return False
-
-        return True
-
-    @staticmethod
-    def is_valid_plugin_generator(generator_file: Path) -> bool:
-        try:
-            PluginDiscovery.load_class_file(generator_file, Generator)
+            log.warning(f"Invalid plugin metadata for '{ep.name}':")
+            log_validation_error(log, e, logging.WARNING)
+            continue
         except Exception as e:
-            log.debug(f"Invalid generator in {generator_file.as_posix()}: {e}")
-            return False
+            log.warning(f"Error loading plugin '{ep.name}' ({ep.value}): {e}")
+            continue
 
-        return True
+        if plugin.id in result:
+            raise ValueError(f"Duplicate plugin ID: '{plugin.id}'")
 
-    @staticmethod
-    def is_valid_plugin_schema(schema_file: Path) -> bool:
-        try:
-            PluginDiscovery.load_class_file(schema_file, Schema)
-        except Exception as e:
-            log.debug(f"Invalid schema in {schema_file.as_posix()}: {e}")
-            return False
+        result[plugin.id] = plugin
+        log.debug(f"Discovered plugin '{plugin.id}' ({ep.value})")
 
-        return True
+    return result
 
-    @staticmethod
-    def is_valid_plugin_dir(dir: Path) -> bool:
-        manifest_file = dir / "embgen.yml"
-        generator_file = dir / "generator.py"
-        schema_file = dir / "schema.py"
 
-        if not all(
-            [manifest_file.exists(), generator_file.exists(), schema_file.exists()]
-        ):
-            log.debug(
-                f"Invalid plugin directory {dir.as_posix()}: missing required files"
-            )
-            return False
-
-        if not PluginDiscovery.is_valid_plugin_generator(generator_file):
-            return False
-        plugin_generator = PluginDiscovery.load_class_file(generator_file, Generator)
-
-        if not PluginDiscovery.is_valid_plugin_schema(schema_file):
-            return False
-        plugin_schema = PluginDiscovery.load_class_file(schema_file, Schema)
-
-        if not PluginDiscovery.is_valid_plugin_manifest(
-            manifest_file,
-            plugin_generator,  # type: ignore
-            plugin_schema,  # type: ignore
-        ):
-            return False
-
-        return True
-
-    def discover_plugins(self) -> dict[Path, Plugin]:
-        result = {}
-        seen_ids: dict[str, Path] = {}
-
-        for plugin_dir in self.plugin_dirs:
-            log.debug(f"Discovering plugins in {plugin_dir.as_posix()}")
-
-            if not plugin_dir.is_dir():
-                raise NotADirectoryError(
-                    f"{plugin_dir.as_posix()} is not a directory or does not exist"
-                )
-
-            for dir in plugin_dir.glob("*"):
-                if (
-                    not dir.is_dir()
-                    or dir.name == "__pycache__"
-                    or dir.name.startswith(".")
-                ):
-                    continue
-
-                try:
-                    plugin = self.load_plugin(dir)
-                except FileNotFoundError as e:
-                    log.warning(f"Incomplete plugin {dir.as_posix()}: {e.filename}")
-                    continue
-                except ValidationError as e:
-                    log.warning(f"Invalid embgen.yml in {dir.as_posix()}")
-                    log_validation_error(log, e, logging.WARNING)
-                    continue
-                except Exception as e:
-                    log.warning(f"Error loading plugin {dir.as_posix()}: {e}")
-                    continue
-
-                if plugin.id in seen_ids:
-                    raise ValueError(
-                        f"Duplicate plugin ID: '{plugin.id}' in {dir.as_posix()} "
-                        f"(already discovered in {seen_ids[plugin.id].as_posix()})"
-                    )
-                seen_ids[plugin.id] = dir
-
-                result[dir] = plugin
-                log.debug(f"Discovered plugin '{plugin.id}' in {dir.as_posix()}")
-
-        return result
+if __name__ == "__main__":
+    for plugin in discover_plugins().values():
+        print(f"{plugin.id} ({plugin.version}) -> {plugin.generator_class.__name__}")
