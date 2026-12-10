@@ -60,7 +60,8 @@ def _create_yaml_loader(base_dir: Path, visited: set[Path]) -> type[yaml.SafeLoa
         new_visited = visited | {target_path}
         with open(target_path, "r", encoding="utf-8") as f:
             sub_loader_cls = _create_yaml_loader(target_path.parent, new_visited)
-            return yaml.load(f, Loader=sub_loader_cls)
+            sub_data = yaml.load(f, Loader=sub_loader_cls)
+        return resolve_includes(sub_data, target_path.parent, new_visited)
 
     ScopedYamlLoader.add_constructor("!include", include_constructor)
     ScopedYamlLoader.add_constructor("!inc", include_constructor)

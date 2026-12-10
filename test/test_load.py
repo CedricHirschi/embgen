@@ -348,14 +348,30 @@ def test_load_hjson_include(tmp_path: Path):
     assert result.child.field_b == 55
 
 
-def test_load_cyclic_include(tmp_path: Path):
+@pytest.mark.parametrize("directive", ["$include", "$ref"])
+def test_load_reference_relative_to_yaml_include(tmp_path: Path, directive: str):
+    subdir = tmp_path / "sub"
+    subdir.mkdir()
+    (subdir / "child.yml").write_text(f"{directive}: values.json\n", encoding="utf-8")
+    (subdir / "values.json").write_text("[1, 2]", encoding="utf-8")
+    (tmp_path / "values.json").write_text("[3, 4]", encoding="utf-8")
+    main_file = tmp_path / "main.yml"
+    main_file.write_text(
+        "name: parent\nvalues: !include sub/child.yml\n", encoding="utf-8"
+    )
+
+    assert Loader(DummySchema).load(main_file).values == [1, 2]
+
+
+@pytest.mark.parametrize("reference", ["!include file_a.yml", "{$include: file_a.yml}"])
+def test_load_cyclic_include(tmp_path: Path, reference: str):
     file_a = tmp_path / "file_a.yml"
     file_b = tmp_path / "file_b.yml"
 
     file_a.write_text(
         "name: a\nvalues: [1]\nchild: !include file_b.yml\n", encoding="utf-8"
     )
-    file_b.write_text("field_a: b\nfield_b: !include file_a.yml\n", encoding="utf-8")
+    file_b.write_text(f"field_a: b\nfield_b: {reference}\n", encoding="utf-8")
 
     loader = Loader(DummySchema)
     with pytest.raises(ValueError) as exc_info:
