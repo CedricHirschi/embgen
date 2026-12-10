@@ -16,4 +16,3 @@ docs/LICENSE.md
 # Huge OpenTitan SystemVerilog/C templates; Python wrappers stay indexed
 src/embgen/domains/registers/regtool/topgen/templates/
 src/embgen/domains/registers_shallow/regtool/topgen/templates/
-
