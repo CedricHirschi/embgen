@@ -51,7 +51,7 @@ class Generator:
                 raise ValueError("Format must be specified when loading from a string")
             if all:
                 config_data = loader.load_all_string(
-                    config, template=template, context=context, env=env
+                    config, template=template, context=context, env=env, format=format
                 )
             else:
                 config_data = loader.load_string(
